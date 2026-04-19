@@ -1,243 +1,412 @@
-import customtkinter as ctk
-from tkinter import messagebox
-from commercial_form import CommercialForm
-import sqlite3
-import db_manager 
+import flet as ft
+import db_manager # 🌟 The New Enterprise-Grade Database Engine
+import logging
+import warnings 
+import asyncio
+from datetime import datetime 
 
+# Setup logging
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+
+# Silence noisy logs
+logging.getLogger("asyncio").setLevel(logging.CRITICAL) 
+logging.getLogger("flet_core").setLevel(logging.CRITICAL)
+warnings.filterwarnings("ignore", category=DeprecationWarning) 
+
+from general_item_form import GeneralItemsForm  
 from car_form import CarForm 
 from motorcycle_form import MotorcycleForm 
-from general_items_form import GeneralItemsForm 
+from namecard_form import NameCardForm 
+from job_form import JobRequestForm 
 
-ctk.set_appearance_mode("light") 
-ctk.set_default_color_theme("blue")
-
-class AdminPanel(ctk.CTk):
-    def __init__(self):
-        super().__init__()
-        self.title("All in One - Admin Panel")
-        self.geometry("1200x950") 
-        self.configure(fg_color="#F0F2F5") 
-
+class AdminPanel:
+    def __init__(self, page: ft.Page):
+        self.page = page
+        self.page.title = "Zig-Zag Admin Panel"
+        self.page.window_width = 1200
+        self.page.window_height = 950
+        self.page.window_min_width = 900
+        self.page.window_max_width = 1400
+        self.page.padding = 0
+        
+        # Theme colors
+        self.brand_yellow = "#FFD700" 
+        self.brand_blue = "#1768E0"   
+        self.gold_line = "#D4AF37" 
+        self.inactive_text = "#A9C6ED"  
+        self.hover_bg = "#2273E8"       
+        self.active_bg = "#0C4DA8"      
+        
+        self.dark_mode = False
+        
+        # 🌟 Initialize the new Database Engine
         db_manager.setup_database()
-        self.fix_database_structure()
 
-        self.active_sub = "Cars" 
+        self.loaded_forms = {}
+        self.tab_controls = {} 
+        self.forms_expanded = False 
+        self.current_active_form = None
 
-        # --- Header Section ---
-        self.header_frame = ctk.CTkFrame(self, fg_color="#1B4F72", corner_radius=0, height=70) 
-        self.header_frame.pack(fill="x", side="top")
+        self.global_tc_accepted = False 
+
+        # Table pagination
+        self.current_page = 0
+        self.page_size = 10
+        self.all_listings = []
+        self.filtered_listings = []
+        self.search_query = ""
+        self.is_viewing_trash = False 
+
+        # Sidebar state
+        self.sidebar_collapsed = False
+        self.sidebar_width = 250
+        self.sidebar_content_visible = True
+
+        # UI elements (Black & Bold retained)
+        self.clock_text = ft.Text("", size=14, weight="bold", color="black") 
+        self.search_field = None
+        self.table_container = None
+        self.pagination_row = None
+
+        self.setup_ui()
+        self.page.run_task(self.update_clock_async)
+
+    # ========== ASYNC CLOCK ==========
+    async def update_clock_async(self):
+        while True:
+            await asyncio.sleep(1)
+            now = datetime.now().strftime("%d %b %Y | %I:%M:%S %p")
+            self.clock_text.value = now
+            if self.clock_text.page: 
+                try: await self.clock_text.update_async()
+                except Exception: pass
+
+    # ========== 🌟 DATA REFRESH LOGIC (POWERED BY NEW DB_MANAGER) ==========
+    def refresh_table_data(self):
+        # 🌟 db_manager handles the search and fetching dynamically now!
+        # Fetching 1000 items to allow smooth local pagination for UI
+        self.all_listings = db_manager.get_all_admin_listings(
+            limit=1000, 
+            search_text=self.search_query, 
+            is_trash=self.is_viewing_trash
+        )  
+        self.filtered_listings = self.all_listings # DB already filtered it
+        self.current_page = 0
+        self.update_table_display()
+
+    def update_table_display(self):
+        start = self.current_page * self.page_size
+        end = start + self.page_size
+        page_data = self.filtered_listings[start:end]
         
-        # Logo (Left)
-        self.logo_frame = ctk.CTkFrame(self.header_frame, fg_color="#C0392B", width=180, height=45, corner_radius=10)
-        self.logo_frame.pack(side="left", padx=(20, 10), pady=12)
-        self.logo_frame.pack_propagate(False) 
-        ctk.CTkLabel(self.logo_frame, text="🚘 All in one", text_color="#FAF2F2", font=("Arial", 20, "bold")).place(relx=0.5, rely=0.5, anchor="center")
+        title = "🗑️ Trashed Items" if self.is_viewing_trash else "🔥 Latest Activity"
+        self.create_dynamic_table(title, page_data, is_trash=self.is_viewing_trash)
+        self.update_pagination_controls()
+
+    def update_pagination_controls(self):
+        if not self.pagination_row: return
+        total_pages = max(1, (len(self.filtered_listings) + self.page_size - 1) // self.page_size)
+        self.pagination_row.controls.clear()
         
-        # ---> UPDATE: Dashboard Title moved to Left (Next to Logo) <---
-        ctk.CTkLabel(self.header_frame, text="MASTER ADMIN DASHBOARD", text_color="white", font=("Arial", 20, "bold")).pack(side="left", padx=(10, 20), pady=15)
-
-        # ---> UPDATE: Search Bar & Button moved to Right <---
-        self.search_btn = ctk.CTkButton(self.header_frame, text="Search", fg_color="#27AE60", hover_color="#229954", font=("Arial", 14, "bold"), width=100, height=40, command=self.quick_search_token)
-        self.search_btn.pack(side="right", padx=(10, 30), pady=15)
-
-        self.search_var = ctk.StringVar()
-        self.search_entry = ctk.CTkEntry(self.header_frame, textvariable=self.search_var, placeholder_text="🔍 Quick Search Token (e.g., IT-12345)", width=350, height=40, font=("Arial", 14), fg_color="#FFFFFF", text_color="black")
-        self.search_entry.pack(side="right", pady=15)
-        self.search_entry.bind("<Return>", self.quick_search_token)
-
-        # --- Admin Sidebar ---
-        self.body_container = ctk.CTkFrame(self, fg_color="transparent")
-        self.body_container.pack(fill="both", expand=True)
-
-        self.admin_sidebar = ctk.CTkFrame(self.body_container, width=280, fg_color="#2C3E50", corner_radius=0)
-        self.admin_sidebar.pack(side="left", fill="y")
-        self.admin_sidebar.pack_propagate(False)
-
-        ctk.CTkLabel(self.admin_sidebar, text="📂 DATA ENTRY", font=("Arial", 16, "bold"), text_color="#F1C40F").pack(pady=(25, 10))
-        ctk.CTkFrame(self.admin_sidebar, height=1, fg_color="#7F8C8D").pack(fill="x", padx=20, pady=5)
-
-        self.expanded_category = "Vehicles" 
-        self.all_categories = {
-            "Vehicles": ["Cars", "Motorcycles","Accessories & Parts", "Lorry & Bus"], 
-            "Properties": [ "Properties for Sale", "Properties for Rent",],
-            "Electronics": ["Mobile Phones & Gadgets", "TV/Audio/Video", "Computers & Accessories", "Cameras & Photography", "Games & Consoles", ],
-            "Home & Personal Items": ["Home Appliances & Kitchen","Furniture & Decoration","Bed & Bath", "Garden Items", "Moms & Kids", ],
-            "Leisure/Sports/Hobbies": ["Textbooks", "Sports & Outdoors", "Hobby & Collectibles", "Music/Movies/Books/Magazines","Music Instruments",],
-            "Jobs & Services": ["Jobs", "Services", ],
-        }
-
-        self.sidebar_scroll = ctk.CTkScrollableFrame(self.admin_sidebar, fg_color="transparent")
-        self.sidebar_scroll.pack(fill="both", expand=True, padx=5, pady=5)
-        self.build_accordion()
-
-        # --- Content Area ---
-        self.content_area = ctk.CTkFrame(self.body_container, fg_color="transparent")
-        self.content_area.pack(side="left", fill="both", expand=True)
-
-        # ==========================================
-        # SETUP ALL SUB-CATEGORIES
-        # ==========================================
-        self.subcategory_frames = {}
+        prev_btn = ft.Container(content=ft.Text("◀", size=18, weight="bold", color="gray" if self.current_page == 0 else "black"), padding=10, ink=True, border_radius=20, on_click=self.prev_page if self.current_page > 0 else None)
+        page_text = ft.Text(f"Page {self.current_page + 1} of {total_pages}", size=14, weight="bold", color="black")
+        next_btn = ft.Container(content=ft.Text("▶", size=18, weight="bold", color="gray" if self.current_page >= total_pages - 1 else "black"), padding=10, ink=True, border_radius=20, on_click=self.next_page if self.current_page < total_pages - 1 else None)
         
-        self.car_scroll = ctk.CTkScrollableFrame(self.content_area, width=900, height=800, fg_color="transparent")
-        self.car_form_instance = CarForm(self.car_scroll)
-        self.car_form_instance.pack(fill="x", expand=True)
-        self.subcategory_frames["Cars"] = self.car_scroll 
-        
-        self.moto_scroll = ctk.CTkScrollableFrame(self.content_area, width=900, height=800, fg_color="transparent")
-        self.moto_form_instance = MotorcycleForm(self.moto_scroll)
-        self.moto_form_instance.pack(fill="x", expand=True)
-        self.subcategory_frames["Motorcycles"] = self.moto_scroll
+        self.pagination_row.controls.extend([prev_btn, page_text, next_btn])
+        try:
+            if self.pagination_row.page: self.pagination_row.update()
+        except Exception: pass
 
-        self.comm_scroll = ctk.CTkScrollableFrame(self.content_area, width=900, height=800, fg_color="transparent")
-        self.comm_form_instance = CommercialForm(self.comm_scroll)
-        self.comm_form_instance.pack(fill="x", expand=True)
-        self.subcategory_frames["Lorry & Bus"] = self.comm_scroll 
-        
-        self.general_scroll = ctk.CTkScrollableFrame(self.content_area, width=900, height=800, fg_color="transparent")
-        self.general_form_instance = GeneralItemsForm(self.general_scroll)
-        self.general_form_instance.pack(fill="x", expand=True)
-        
-        goods_categories = ["Electronics", "Home & Personal Items", "Leisure/Sports/Hobbies"]
-        
-        for cat, subcats in self.all_categories.items():
-            for sub in subcats:
-                if sub in ["Cars", "Motorcycles", "Lorry & Bus"]:
-                    continue 
-                
-                if cat in goods_categories or sub == "Accessories & Parts":
-                    self.subcategory_frames[sub] = self.general_scroll
-                else:
-                    frm = ctk.CTkScrollableFrame(self.content_area, fg_color="white", corner_radius=10)
-                    ctk.CTkLabel(frm, text=f"🏗️ {sub} Form", font=("Arial", 28, "bold"), text_color="#1B4F72").pack(pady=(150, 10))
-                    ctk.CTkLabel(frm, text="This professional form is under construction.", font=("Arial", 16), text_color="gray").pack(pady=10)
-                    self.subcategory_frames[sub] = frm
-        
-        self.switch_subcategory("Cars")
+    def prev_page(self, e):
+        if self.current_page > 0: self.current_page -= 1; self.update_table_display()
 
-    def quick_search_token(self, event=None):
-        token = self.search_var.get().strip()
-        if not token:
-            messagebox.showwarning("Empty Search", "Please enter a Token Number to search!")
-            return
+    def next_page(self, e):
+        total_pages = (len(self.filtered_listings) + self.page_size - 1) // self.page_size
+        if self.current_page + 1 < total_pages: self.current_page += 1; self.update_table_display()
+
+    def on_search_changed(self, e):
+        self.search_query = self.search_field.value
+        # 🌟 Real-time Database Search!
+        self.refresh_table_data()
+
+    # ========== 🌟 SOFT DELETE ==========
+    def soft_delete_record(self, token, category, row_index):
+        def confirm_delete(e):
+            try:
+                db_manager.soft_delete_item(token, category)
+                self.refresh_table_data()
+                self.page.snack_bar = ft.SnackBar(content=ft.Text(f"Moved to Trash: {token}", color="white"), bgcolor="#E63946")
+                self.page.snack_bar.open = True
+                self.page.update()
+            except Exception as ex:
+                logging.error(f"Soft delete failed: {ex}")
+            dlg.open = False
+            self.page.overlay.remove(dlg)
+            self.page.update()
+
+        dlg = ft.AlertDialog(title=ft.Text("Move to Trash", weight="bold"), content=ft.Text(f"Move {category} ({token}) to Trash?\nYou can restore it later from the Trash menu."), actions=[ft.TextButton("Cancel", on_click=lambda e: (setattr(dlg, 'open', False), self.page.update())), ft.TextButton("Move to Trash", on_click=confirm_delete, style=ft.ButtonStyle(color="red"))], actions_alignment=ft.MainAxisAlignment.END)
+        self.page.overlay.append(dlg); dlg.open = True; self.page.update()
+
+    # ========== 🌟 RESTORE FROM TRASH ==========
+    def restore_record(self, token, category):
+        try:
+            db_manager.restore_item(token, category)
+            self.refresh_table_data()
+            self.page.snack_bar = ft.SnackBar(content=ft.Text(f"Restored: {token}", color="white"), bgcolor="green")
+            self.page.snack_bar.open = True
+            self.page.update()
+        except Exception as ex:
+            logging.error(f"Restore failed: {ex}")
+
+    # ========== 🌟 PERMANENT DELETE ==========
+    def hard_delete_record(self, token, category):
+        def confirm_hard_delete(e):
+            try:
+                db_manager.hard_delete_item(token, category)
+                self.refresh_table_data()
+                self.page.snack_bar = ft.SnackBar(content=ft.Text(f"Permanently Deleted: {token}", color="white"), bgcolor="red")
+                self.page.snack_bar.open = True
+                self.page.update()
+            except Exception as ex:
+                logging.error(f"Hard delete failed: {ex}")
+            dlg.open = False
+            self.page.overlay.remove(dlg)
+            self.page.update()
+
+        dlg = ft.AlertDialog(title=ft.Text("Permanent Delete", weight="bold", color="red"), content=ft.Text(f"Are you sure you want to PERMANENTLY delete {category} ({token})?\nThis action CANNOT be undone!"), actions=[ft.TextButton("Cancel", on_click=lambda e: (setattr(dlg, 'open', False), self.page.update())), ft.TextButton("Delete Permanently", on_click=confirm_hard_delete, style=ft.ButtonStyle(color="red"))], actions_alignment=ft.MainAxisAlignment.END)
+        self.page.overlay.append(dlg); dlg.open = True; self.page.update()
+
+    # ========== EDIT ACTION ==========
+    def handle_edit_action(self, token, category):
+        for control in list(self.page.overlay):
+            if isinstance(control, ft.AlertDialog): control.open = False
+        
+        if category == "Car":
+            self.switch_form("Cars"); 
+            if hasattr(self.loaded_forms["Cars"], 'auto_load_token'): self.loaded_forms["Cars"].auto_load_token(token)
+        elif category == "Motorcycle":
+            self.switch_form("Motorcycles"); 
+            if hasattr(self.loaded_forms["Motorcycles"], 'auto_load_token'): self.loaded_forms["Motorcycles"].auto_load_token(token)
+        elif category == "Job": 
+            self.switch_form("Jobs"); 
+            if hasattr(self.loaded_forms["Jobs"], 'auto_load_token'): self.loaded_forms["Jobs"].auto_load_token(token)
+        elif category == "Name Card":
+            self.switch_form("NameCards"); 
+            if hasattr(self.loaded_forms["NameCards"], 'auto_load_token'): self.loaded_forms["NameCards"].auto_load_token(token)
+        else:
+            self.switch_form("SecondHand"); 
+            if hasattr(self.loaded_forms["SecondHand"], 'auto_load_token'): self.loaded_forms["SecondHand"].auto_load_token(token)
+        
+        self.page.snack_bar = ft.SnackBar(content=ft.Text(f"Token {token} Loaded for editing!", color="white"), bgcolor="green")
+        self.page.snack_bar.open = True
+        self.page.update()
+
+    # ========== DYNAMIC TABLE ==========
+    def format_date(self, date_str):
+        if not date_str: return "N/A"
+        try:
+            dt = datetime.strptime(date_str[:19], "%Y-%m-%d %H:%M:%S")
+            return dt.strftime("%d %b %Y, %I:%M %p")
+        except: return date_str
+
+    def create_dynamic_table(self, title, data, is_trash=False):
+        data_rows = []
+        for i, row in enumerate(data):
+            # 🌟 Updated to access Dictionary keys safely because new db_manager returns dictionaries!
+            token_val = str(row.get('token', ''))
+            category_val = str(row.get('category', 'Unknown'))
+            title_val = str(row.get('title', 'Unknown'))
+            formatted_date = self.format_date(row.get('upload_date', 'N/A'))
+            status_val = str(row.get('status', 'Active'))
+            
+            cat_color_map = {"Car": "#007BFF", "Motorcycle": "#E67E22", "Name Card": "#16A085", "Job": "#D35400", "General Item": "#8E44AD"}
+            cat_color = cat_color_map.get(category_val, "#6C757D")
+            stat_color = "red" if status_val.lower() == "deleted" else ("green" if status_val.lower() == "active" else "orange")
+
+            token_cell = ft.Text(token_val, weight="bold", color="black")
+            if not is_trash:
+                token_cell = ft.Container(content=token_cell, tooltip="Click to Edit", ink=True, padding=ft.padding.symmetric(horizontal=8, vertical=4), border_radius=4, on_click=lambda e, t=token_val, c=category_val: self.handle_edit_action(t, c))
+            
+            if is_trash:
+                restore_btn = ft.Container(content=ft.Text("♻️", size=18), padding=5, tooltip="Restore", ink=True, border_radius=20, on_click=lambda e, t=token_val, c=category_val: self.restore_record(t, c))
+                hard_del_btn = ft.Container(content=ft.Text("❌", size=16), padding=5, tooltip="Permanent Delete", ink=True, border_radius=20, on_click=lambda e, t=token_val, c=category_val: self.hard_delete_record(t, c))
+                actions_widget = ft.Row([restore_btn, ft.Container(width=10), hard_del_btn])
+            else:
+                delete_btn = ft.Container(content=ft.Text("🗑️", size=16), padding=8, tooltip="Move to Trash", ink=True, border_radius=20, on_click=lambda e, t=token_val, c=category_val, idx=i: self.soft_delete_record(t, c, idx))
+                actions_widget = delete_btn
+
+            data_rows.append(ft.DataRow(cells=[
+                ft.DataCell(token_cell), ft.DataCell(ft.Text(category_val, color=cat_color, weight="bold")),
+                ft.DataCell(ft.Text(title_val, weight="bold", color="black")), ft.DataCell(ft.Text(formatted_date, color="black", size=13)), 
+                ft.DataCell(ft.Text(status_val.upper(), color=stat_color, weight="bold")), ft.DataCell(actions_widget),
+            ]))
+
+        columns = [
+            ft.DataColumn(label=ft.Text("Token", weight="bold", color="black")), ft.DataColumn(label=ft.Text("Category", weight="bold", color="black")),
+            ft.DataColumn(label=ft.Text("Title", weight="bold", color="black")), ft.DataColumn(label=ft.Text("Uploaded On", weight="bold", color="black")),
+            ft.DataColumn(label=ft.Text("Status", weight="bold", color="black")), ft.DataColumn(label=ft.Text("Actions", weight="bold", color="black")),
+        ]
+        
+        table = ft.DataTable(columns=columns, rows=data_rows, width=float("inf"), heading_row_color="#E2E8F0", border=ft.border.all(1, "#E0E0E0"), border_radius=8)
+        self.table_container = ft.Container(bgcolor="white", padding=24, border_radius=12, border=ft.border.all(1, "#E0E0E0"), shadow=ft.BoxShadow(blur_radius=15, color="#E8E8E8", spread_radius=2), content=ft.Column([ft.Row([ft.Text(title, size=18, weight="bold", color="#002D62"), ft.Container(expand=True)]), ft.Divider(color="#E0E0E0"), table]))
+        
+        if hasattr(self, 'dashboard_table_area') and self.dashboard_table_area:
+            self.dashboard_table_area.controls.clear()
+            self.dashboard_table_area.controls.append(self.table_container)
+            try:
+                if self.dashboard_table_area.page: self.dashboard_table_area.update()
+            except Exception: pass
+
+    # ========== SIDEBAR COLLAPSE ==========
+    def toggle_sidebar(self, e):
+        self.sidebar_collapsed = not self.sidebar_collapsed
+        new_width = 70 if self.sidebar_collapsed else 250
+        self.sidebar.width = new_width
+        for form_name, elements in self.tab_controls.items():
+            if self.sidebar_collapsed:
+                elements["label"].visible = False
+                elements["container"].content = ft.Row([elements["container"].content.controls[0]], alignment=ft.MainAxisAlignment.CENTER)
+            else:
+                elements["label"].visible = True
+                elements["container"].content = ft.Row([elements["container"].content.controls[0], elements["label"]])
+        self.forms_sub_menu.visible = self.forms_expanded and not self.sidebar_collapsed
+        self.sidebar.update()
+        self.page.update()
+
+    def toggle_dark_mode(self, e):
+        self.dark_mode = not self.dark_mode
+        self.page.theme_mode = ft.ThemeMode.DARK if self.dark_mode else ft.ThemeMode.LIGHT
+        self.page.update()
+
+    # ========== SETUP UI ==========
+    def setup_ui(self):
+        notification_bell = ft.PopupMenuButton(content=ft.Stack([ft.Text("🔔", size=22), ft.Container(content=ft.Text("3", size=10, weight="bold", color="white", text_align=ft.TextAlign.CENTER), bgcolor="red", width=16, height=16, border_radius=8, padding=ft.padding.only(left=4, top=1), top=-5, right=-5)]), items=[ft.PopupMenuItem(content=ft.Text("🚗 Toyota Camry updated")), ft.PopupMenuItem(content=ft.Text("⚙️ System Maintenance Schedule"))], tooltip="Notifications")
+        profile_menu = ft.PopupMenuButton(content=ft.Row([ft.Text("Welcome, Boss", size=14, weight="bold", color="black"), ft.CircleAvatar(content=ft.Text("B", size=14, weight="bold", color="white"), bgcolor="#002D62", radius=16), ft.Text("▼", size=10, color="black")], spacing=5), items=[ft.PopupMenuItem(content=ft.Text("⚙️ Settings")), ft.PopupMenuItem(content=ft.Text("🚪 Logout", color="red"))])
+        dark_mode_toggle = ft.Container(content=ft.Text("🌙", size=18), padding=8, ink=True, border_radius=20, on_click=self.toggle_dark_mode, tooltip="Dark Mode")
+        
+        header_actions = ft.Row([self.clock_text, ft.Container(width=20), notification_bell, ft.Container(width=10), dark_mode_toggle, ft.Container(width=10), profile_menu], spacing=0)
+        logo_and_title = ft.Row([ft.Container(content=ft.Text("ZIG", size=22, weight="bold", color="black"), bgcolor=self.brand_yellow, padding=ft.padding.symmetric(horizontal=8, vertical=2), border_radius=ft.border_radius.only(top_left=4, bottom_left=4)), ft.Container(content=ft.Text("ZAG", size=22, weight="bold", color="white"), bgcolor="#001B3B", padding=ft.padding.symmetric(horizontal=8, vertical=2), border_radius=ft.border_radius.only(top_right=4, bottom_right=4)), ft.Container(width=15), ft.Text("DASHBOARD", size=18, weight=ft.FontWeight.BOLD, color="#002D62")], spacing=0)
+        
+        self.header = ft.Container(content=ft.Row([logo_and_title, ft.Container(expand=True), header_actions]), bgcolor="#FFFFFF", height=75, padding=ft.padding.symmetric(horizontal=24, vertical=10), shadow=ft.BoxShadow(blur_radius=10, color="#E0E0E0", spread_radius=1), border=ft.border.only(bottom=ft.BorderSide(2, self.gold_line)))
+        toggle_sidebar_btn = ft.Container(content=ft.Text("☰", size=22, color="white"), padding=8, ink=True, border_radius=20, on_click=self.toggle_sidebar, tooltip="Collapse Sidebar")
+        
+        self.sidebar = ft.Container(width=self.sidebar_width, bgcolor=self.brand_blue, padding=20, content=ft.Column([toggle_sidebar_btn, ft.Text("MAIN MENU", size=11, color="#8BAFE0", weight="bold"), ft.Container(height=10), self.create_tab("📊", "Dashboard", "Dashboard"), self.create_forms_menu(), ft.Container(height=15), ft.Divider(color="white24"), ft.Container(height=15), self.create_tab("🗑️", "Trash", "Trash"), self.create_tab("💰", "Accounting", "Accounting"), self.create_tab("⚙️", "Server Maint.", "Server"), ft.Container(expand=True), ft.Divider(color=self.gold_line, height=1, thickness=1), ft.Container(height=5), ft.Text("© 2029 Zig-Zag Admin", size=11, color=self.inactive_text, text_align=ft.TextAlign.CENTER, width=210)], spacing=2))
+        self.content_area = ft.Container(expand=True, bgcolor="#F5F7F8", padding=32, content=ft.Column(expand=True, scroll=ft.ScrollMode.AUTO))
+        self.body = ft.Row(expand=True, controls=[self.sidebar, self.content_area], spacing=0)
+        self.page.add(self.header, self.body)
+        self.switch_form("Dashboard")
+
+    def create_forms_menu(self):
+        self.forms_arrow = ft.Text("▼", color=self.inactive_text, size=12, weight="bold")
+        def toggle_forms(e):
+            if self.sidebar_collapsed: return
+            self.forms_expanded = not self.forms_expanded
+            self.forms_sub_menu.visible = self.forms_expanded
+            self.forms_arrow.value = "▲" if self.forms_expanded else "▼"
+            self.sidebar.update()
+        forms_header = ft.Container(content=ft.Row([ft.Row([ft.Text("📁", size=16), ft.Text("Forms", size=14, weight=ft.FontWeight.BOLD, color=self.inactive_text)]), self.forms_arrow], alignment=ft.MainAxisAlignment.SPACE_BETWEEN), padding=ft.padding.symmetric(horizontal=16, vertical=12), border_radius=8, width=210, ink=True, on_click=toggle_forms)
+        self.forms_sub_menu = ft.Container(content=ft.Column([self.create_tab("🚗", "Cars", "Cars", is_sub=True), self.create_tab("🏍️", "Motorcycles", "Motorcycles", is_sub=True), self.create_tab("📦", "General Items", "SecondHand", is_sub=True), self.create_tab("💼", "Jobs", "Jobs", is_sub=True), self.create_tab("🪪", "Name Cards", "NameCards", is_sub=True)], spacing=2), visible=self.forms_expanded, animate_size=200)
+        return ft.Column([forms_header, self.forms_sub_menu], spacing=0)
+
+    def create_tab(self, emoji_icon, text, form_name, is_sub=False):
+        label_text = ft.Text(text, size=14, weight=ft.FontWeight.BOLD, color=self.inactive_text)
+        def on_hover(e):
+            if form_name != getattr(self, 'current_active_form', None):
+                e.control.bgcolor = self.hover_bg if e.data == "true" else "transparent"
+                e.control.update()
+        tab_container = ft.Container(content=ft.Row([ft.Text(emoji_icon, size=16), label_text]), padding=ft.padding.only(left=35 if is_sub else 16, top=12, bottom=12, right=16), border_radius=8, width=210, ink=True, on_click=lambda e: self.switch_form(form_name), on_hover=on_hover)
+        self.tab_controls[form_name] = {"container": tab_container, "label": label_text}
+        return tab_container
+
+    def highlight_tab(self, active_form):
+        self.current_active_form = active_form
+        for form_name, elements in self.tab_controls.items():
+            if form_name == active_form:
+                elements["container"].bgcolor = self.active_bg
+                elements["label"].color = self.brand_yellow
+            else:
+                elements["container"].bgcolor = "transparent"
+                elements["label"].color = self.inactive_text
+        self.sidebar.update()
+
+    def switch_form(self, form_name):
+        self.page.title = f"Zig-Zag Admin Panel ({form_name})"
+        self.highlight_tab(form_name)
+        self.content_area.content.controls.clear()
+        
+        if form_name not in ["Dashboard", "Trash"]:
+            back_btn = ft.Container(content=ft.ElevatedButton(content=ft.Text("⬅️ Back to Dashboard", color="white", weight="bold"), bgcolor="black", height=40, style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6)), on_click=lambda e: self.switch_form("Dashboard")), margin=ft.margin.only(bottom=20))
+            self.content_area.content.controls.append(back_btn)
             
         try:
-            conn = sqlite3.connect('all_in_one_cars.db')
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-            
-            # 1. Search in Second-Hand Items
-            cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='second_hand_items'")
-            if cursor.fetchone():
-                cursor.execute("SELECT * FROM second_hand_items WHERE token=?", (token,))
-                item = cursor.fetchone()
-                if item:
-                    cat = item['category']
-                    self.switch_subcategory(cat)
-                    messagebox.showinfo("Item Found!", f"Found in Second-Hand Market: {cat}\n\n(Note: Auto-fill data loading feature will be added next!)")
-                    conn.close()
-                    return
-
-            # 2. Search in Cars
-            cursor.execute("SELECT * FROM cars WHERE token=?", (token,))
-            car = cursor.fetchone()
-            if car:
-                self.switch_subcategory("Cars")
-                messagebox.showinfo("Car Found!", "Found in Cars database!\n\n(Note: Auto-fill data loading feature will be added next!)")
-                conn.close()
-                return
-
-            # 3. Search in Motorcycles
-            cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='motorcycles'")
-            if cursor.fetchone():
-                cursor.execute("SELECT * FROM motorcycles WHERE token=?", (token,))
-                moto = cursor.fetchone()
-                if moto:
-                    self.switch_subcategory("Motorcycles")
-                    messagebox.showinfo("Motorcycle Found!", "Found in Motorcycles database!\n\n(Note: Auto-fill data loading feature will be added next!)")
-                    conn.close()
-                    return
-                    
-            # 4. Search in Commercial
-            cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='commercial'")
-            if cursor.fetchone():
-                cursor.execute("SELECT * FROM commercial WHERE token=?", (token,))
-                comm = cursor.fetchone()
-                if comm:
-                    self.switch_subcategory("Lorry & Bus")
-                    messagebox.showinfo("Commercial Found!", "Found in Lorry & Bus database!\n\n(Note: Auto-fill data loading feature will be added next!)")
-                    conn.close()
-                    return
-
-            messagebox.showerror("Not Found", f"No record found for Token: {token}")
-            conn.close()
-            
+            if form_name == "Dashboard":
+                self.is_viewing_trash = False
+                self.content_area.content.controls.append(self.build_dashboard_view())
+                self.page.update(); self.refresh_table_data() 
+            elif form_name == "Trash":
+                self.is_viewing_trash = True
+                self.content_area.content.controls.append(self.build_trash_view())
+                self.page.update(); self.refresh_table_data() 
+            elif form_name == "SecondHand":
+                if "SecondHand" not in self.loaded_forms: self.loaded_forms["SecondHand"] = GeneralItemsForm()
+                self.loaded_forms["SecondHand"].tc_accepted = self.global_tc_accepted
+                self.content_area.content.controls.append(self.loaded_forms["SecondHand"])
+            elif form_name == "Cars":
+                if "Cars" not in self.loaded_forms: self.loaded_forms["Cars"] = CarForm()
+                self.loaded_forms["Cars"].tc_accepted = self.global_tc_accepted
+                self.content_area.content.controls.append(self.loaded_forms["Cars"])
+            elif form_name == "Motorcycles":
+                if "Motorcycles" not in self.loaded_forms: self.loaded_forms["Motorcycles"] = MotorcycleForm()
+                self.loaded_forms["Motorcycles"].tc_accepted = self.global_tc_accepted
+                self.content_area.content.controls.append(self.loaded_forms["Motorcycles"])
+            elif form_name == "Jobs":
+                if "Jobs" not in self.loaded_forms: self.loaded_forms["Jobs"] = JobRequestForm()
+                self.loaded_forms["Jobs"].tc_accepted = self.global_tc_accepted
+                self.content_area.content.controls.append(self.loaded_forms["Jobs"])
+            elif form_name == "NameCards":
+                if "NameCards" not in self.loaded_forms: self.loaded_forms["NameCards"] = NameCardForm()
+                self.loaded_forms["NameCards"].tc_accepted = self.global_tc_accepted
+                self.content_area.content.controls.append(self.loaded_forms["NameCards"])
+            elif form_name in ["Accounting", "Server"]:
+                coming_soon_card = ft.Container(content=ft.Column([ft.Text("🚧", size=60), ft.Text(f"Work in Progress", size=24, weight="bold", color="#002D62"), ft.Text(f"{form_name} module will be connected soon.", size=14, color="#666666")], horizontal_alignment=ft.CrossAxisAlignment.CENTER), alignment=ft.Alignment(0, 0), expand=True, padding=50, bgcolor="white", border_radius=10, border=ft.border.all(1, "#E0E0E0"), shadow=ft.BoxShadow(blur_radius=15, color="#E8E8E8", spread_radius=2))
+                self.content_area.content.controls.append(coming_soon_card)
         except Exception as e:
-            messagebox.showerror("Search Error", f"An error occurred: {e}")
-
-    def build_accordion(self):
-        for widget in self.sidebar_scroll.winfo_children(): widget.destroy()
-        for cat, subcats in self.all_categories.items():
-            is_expanded = (self.expanded_category == cat)
-            icon = "▼" if is_expanded else "▶"
-            bg_color = "#1B4F72" if is_expanded else "transparent"
-            btn = ctk.CTkButton(self.sidebar_scroll, text=f"{icon} {cat}", fg_color=bg_color, text_color="white", hover_color="#34495E", anchor="w", font=("Arial", 14, "bold"), command=lambda c=cat: self.toggle_category(c))
-            btn.pack(fill="x", padx=5, pady=2, ipady=5)
+            logging.error(f"Form switch error: {e}")
+            self.content_area.content.controls.append(ft.Text(f"⚠️ {form_name} Form Error: {e}", size=18, color="red"))
             
-            if is_expanded:
-                sub_frame = ctk.CTkFrame(self.sidebar_scroll, fg_color="#34495E", corner_radius=5)
-                sub_frame.pack(fill="x", padx=15, pady=2)
-                for sub in subcats:
-                    is_active = (self.active_sub == sub)
-                    sub_btn = ctk.CTkButton(sub_frame, text=f"  ↳ {sub}", 
-                                           fg_color="#1ABC9C" if is_active else "transparent", 
-                                           text_color="white" if is_active else "#BDC3C7", 
-                                           hover_color="#2C3E50", font=("Arial", 12, "bold"), 
-                                           anchor="w", command=lambda s=sub: self.switch_subcategory(s))
-                    sub_btn.pack(fill="x", padx=5, pady=2)
+        if self.page: self.page.update()
 
-    def toggle_category(self, cat):
-        if self.expanded_category == cat: self.expanded_category = None
-        else: self.expanded_category = cat
-        self.build_accordion()
-
-    def switch_subcategory(self, selected_subcategory):
-        self.active_sub = selected_subcategory 
+    # ========== DASHBOARD VIEW ==========
+    def build_dashboard_view(self):
+        # 🌟 Powered by the new Engine logic
+        stats = db_manager.get_admin_dashboard_stats()
+        def stat_card(title, value, icon, trend_text, trend_color):
+            return ft.Container(expand=True, bgcolor="#002D62", padding=24, border_radius=12, shadow=ft.BoxShadow(blur_radius=15, color="#E8E8E8", spread_radius=2), content=ft.Row([ft.Text(icon, size=35), ft.Column([ft.Text(title, size=13, color="white70", weight="bold"), ft.Row([ft.Text(str(value), size=28, color=self.brand_yellow, weight="bold"), ft.Text(trend_text, size=11, color=trend_color, weight="bold")], alignment=ft.MainAxisAlignment.START, vertical_alignment=ft.CrossAxisAlignment.END)], spacing=0)]))
+        stats_row = ft.Row([stat_card("Total Cars", stats.get("cars", 0), "🚗", "▲", "#4CAF50"), stat_card("Total Bikes", stats.get("bikes", 0), "🏍️", "▲", "#4CAF50"), stat_card("Total Items", stats.get("items", 0), "📦", "▼", "red"), stat_card("Business Cards", stats.get("cards", 0), "🪪", "▲", "#4CAF50")], spacing=24)
+        def action_btn(title, icon, target_form):
+            return ft.ElevatedButton(content=ft.Row([ft.Text(icon, size=16), ft.Text(title, color="#002D62", weight="bold", size=14)], alignment=ft.MainAxisAlignment.CENTER), bgcolor=self.brand_yellow, height=50, expand=True, style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8)), on_click=lambda e: self.switch_form(target_form))
+        actions_row = ft.Row([action_btn("Add New Car", "➕🚗", "Cars"), action_btn("Add New Bike", "➕🏍️", "Motorcycles"), action_btn("Add New Item", "➕📦", "SecondHand"), action_btn("Post Job", "➕💼", "Jobs"), action_btn("Add Name Card", "➕🪪", "NameCards")], spacing=15)
         
-        unique_frames = set(self.subcategory_frames.values())
-        for frm in unique_frames: 
-            frm.pack_forget()
-            if hasattr(frm, "configure"):
-                frm.configure(border_width=0)
+        search_prefix = ft.Container(content=ft.Text("🔍", size=16), padding=ft.padding.only(left=10, right=5))
+        self.search_field = ft.TextField(hint_text="Search by Token, Title, or Category...", prefix=search_prefix, color="black", text_style=ft.TextStyle(color="black", weight="bold"), on_change=self.on_search_changed, width=300, border_radius=30)
+        self.pagination_row = ft.Row([], alignment=ft.MainAxisAlignment.CENTER)
+        self.dashboard_table_area = ft.Column()
         
-        target_frame = self.subcategory_frames[selected_subcategory]
-        target_frame.pack(fill="both", expand=True, padx=20, pady=20)
+        dashboard_controls = [ft.Text("Dashboard Overview", size=24, weight="bold", color="#002D62"), ft.Container(height=10), stats_row, ft.Container(height=35), ft.Text("⚡ Quick Actions", size=16, weight="bold", color="#666666"), ft.Container(height=5), actions_row, ft.Container(height=35), ft.Row([self.search_field, ft.Container(expand=True)]), ft.Container(height=10), self.dashboard_table_area, ft.Container(height=10), self.pagination_row]
+        return ft.Column(dashboard_controls)
 
-        if target_frame == self.general_scroll:
-            if hasattr(self.general_form_instance, "update_dynamic_title"):
-                self.general_form_instance.update_dynamic_title(selected_subcategory)
+    # ========== TRASH VIEW ==========
+    def build_trash_view(self):
+        search_prefix = ft.Container(content=ft.Text("🔍", size=16), padding=ft.padding.only(left=10, right=5))
+        self.search_field = ft.TextField(hint_text="Search Trash...", prefix=search_prefix, color="black", text_style=ft.TextStyle(color="black", weight="bold"), on_change=self.on_search_changed, width=300, border_radius=30)
+        self.pagination_row = ft.Row([], alignment=ft.MainAxisAlignment.CENTER)
+        self.dashboard_table_area = ft.Column()
+        
+        trash_controls = [ft.Text("🗑️ Trash Bin", size=24, weight="bold", color="#E63946"), ft.Text("Items here are soft-deleted. You can restore them or delete them permanently.", color="gray", size=14), ft.Container(height=20), ft.Row([self.search_field, ft.Container(expand=True)]), ft.Container(height=10), self.dashboard_table_area, ft.Container(height=10), self.pagination_row]
+        return ft.Column(trash_controls)
 
-        self.build_accordion()
-        self.title(f"All in One - Admin Panel ({selected_subcategory})")
-
-    def fix_database_structure(self):
-        try:
-            conn = sqlite3.connect('all_in_one_cars.db'); cursor = conn.cursor()
-            cursor.execute("PRAGMA table_info(cars)")
-            columns = [column[1] for column in cursor.fetchall()]
-            expected_cols = {
-                "mfg_year": "TEXT", "reg_year": "TEXT", "mileage": "TEXT",
-                "salutation": "TEXT", "engine_cc": "TEXT", "color": "TEXT", "location": "TEXT", 
-                "token": "TEXT", "comm_percent": "TEXT", "loan_amount": "REAL", 
-                "commission_amt": "REAL", "spare_url": "TEXT",
-                "is_bidding": "INTEGER", "bidding_start_time": "TEXT", "status": "TEXT",
-                "seller_notes": "TEXT" 
-            }
-            for col, dtype in expected_cols.items():
-                if col not in columns: cursor.execute(f"ALTER TABLE cars ADD COLUMN {col} {dtype}")
-            conn.commit(); conn.close()
-        except Exception as e: print(f"Migration Log: {e}")
+def main(page: ft.Page):
+    AdminPanel(page)
 
 if __name__ == "__main__":
-    app = AdminPanel()
-    app.mainloop()
+    ft.app(target=main)
